@@ -86,6 +86,7 @@ function programarAvance(videoId) {
     clearTimeout(duracionTimer);
     duracionTimer = null;
     duracionRestante = 0;
+    if (!YT_API_KEY) return;
     fetch('https://www.googleapis.com/youtube/v3/videos?id=' + videoId + '&part=contentDetails&key=' + YT_API_KEY)
         .then(function(r) { return r.json(); })
         .then(function(data) {
@@ -130,7 +131,9 @@ async function buscarMusica() {
     var resultados = document.getElementById('search-resultados');
 
     if (!YT_API_KEY || YT_API_KEY === 'COLOCA_TU_API_KEY_AQUI') {
-        estado.textContent = 'Configura la clave de YouTube en config.js.';
+        window.open('https://www.youtube.com/results?search_query=' + encodeURIComponent(query),
+            '_blank', 'noopener,noreferrer');
+        estado.textContent = 'Busca el video en YouTube y pega su enlace aquí.';
         return;
     }
 
@@ -225,12 +228,39 @@ function seleccionarMusica(info, el) {
     document.querySelectorAll('.resultado-card').forEach(function(c) {
         c.classList.remove('seleccionado');
     });
-    el.classList.add('seleccionado');
+    if (el) el.classList.add('seleccionado');
 
     document.getElementById('musica-seleccionada').style.display = 'flex';
     document.getElementById('sin-musica-msg').style.display       = 'none';
     document.getElementById('musica-sel-thumb').src               = info.thumb;
     document.getElementById('musica-sel-titulo').textContent      = info.titulo;
+}
+
+function usarEnlaceYouTube() {
+    var entrada = document.getElementById('music-url').value.trim();
+    var estado = document.getElementById('search-estado');
+    var url;
+    try { url = new URL(entrada); } catch (e) {
+        estado.textContent = 'Pega un enlace válido de YouTube.';
+        return;
+    }
+    var host = url.hostname.toLowerCase();
+    var id = '';
+    if (host === 'youtu.be') id = url.pathname.slice(1).split('/')[0];
+    else if (host === 'youtube.com' || host === 'www.youtube.com' || host === 'm.youtube.com') {
+        if (url.pathname === '/watch') id = url.searchParams.get('v') || '';
+        else if (/^\/(shorts|embed)\//.test(url.pathname)) id = url.pathname.split('/')[2];
+    }
+    if (url.protocol !== 'https:' || !/^[A-Za-z0-9_-]{11}$/.test(id)) {
+        estado.textContent = 'Usa un enlace HTTPS de video de YouTube.';
+        return;
+    }
+    var info = { id: id, tipo: 'video', titulo: 'Video de YouTube',
+        thumb: 'https://i.ytimg.com/vi/' + id + '/mqdefault.jpg' };
+    colaMusica = [info];
+    colaIndex = 0;
+    seleccionarMusica(info, null);
+    estado.textContent = 'Video seleccionado.';
 }
 
 // ===================== REPRODUCCIÓN =====================
