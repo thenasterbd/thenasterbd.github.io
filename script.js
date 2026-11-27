@@ -1,5 +1,6 @@
 // ===================== CONFIGURACIÓN =====================
-var YT_API_KEY = 'AIzaSyCqMTP8vPte4UMbRlfpxg5aRxdNrMUf5-A';
+// En un sitio estatico la clave es visible: limitar por dominio y por API.
+var YT_API_KEY = typeof CONFIG !== 'undefined' ? CONFIG.YT_API_KEY : '';
 
 var musicaSeleccionada = null;
 var musicaPausada      = false;
@@ -9,15 +10,18 @@ var colaIndex          = 0;
 var volumenActual      = 70;
 var cargandoCancion    = false;  // evita que el evento "fin de canción" se dispare al cambiar de video
 var duracionTimer      = null;   // timer de respaldo para avanzar canción
+var duracionVence      = 0;
+var duracionRestante   = 0;
 
 // Método 1: postMessage de YouTube (funciona en Chrome/Brave)
 window.addEventListener('message', function(e) {
-    if (!e.data || cargandoCancion) return;
+    if (e.origin !== 'https://www.youtube.com' || !ytIframe ||
+        e.source !== ytIframe.contentWindow || !e.data || cargandoCancion) return;
     try {
         var data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
         if (data.event === 'onStateChange') {
             // 0=ended, 1=playing, 2=paused, 3=buffering, 5=cued
-            if (data.info === 0) {
+            if (data.info === 0 && musicaSeleccionada) {
                 clearTimeout(duracionTimer);
                 siguienteCancion();
             } else if (data.info === 2 && !musicaPausada) {
@@ -80,20 +84,41 @@ function escucharVisibilidad() {
 // Método 2: obtener duración real del video y poner un timer (funciona en TVs y cualquier navegador)
 function programarAvance(videoId) {
     clearTimeout(duracionTimer);
+    duracionTimer = null;
+    duracionRestante = 0;
     fetch('https://www.googleapis.com/youtube/v3/videos?id=' + videoId + '&part=contentDetails&key=' + YT_API_KEY)
         .then(function(r) { return r.json(); })
         .then(function(data) {
-            if (!data.items || !data.items.length) return;
+            if (!data.items || !data.items.length || !musicaSeleccionada ||
+                musicaSeleccionada.id !== videoId) return;
             var dur   = data.items[0].contentDetails.duration;
             var match = dur.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
+            if (!match) return;
             var segs  = (parseInt(match[1] || 0) * 3600)
                       + (parseInt(match[2] || 0) * 60)
                       + parseInt(match[3] || 0);
-            duracionTimer = setTimeout(function() {
-                if (!musicaPausada) siguienteCancion();
-            }, (segs + 2) * 1000); // +2s de margen
+            duracionRestante = (segs + 2) * 1000;
+            if (!musicaPausada) reanudarAvance();
         })
         .catch(function() {});
+}
+
+function pausarAvance() {
+    if (!duracionTimer) return;
+    duracionRestante = Math.max(0, duracionVence - Date.now());
+    clearTimeout(duracionTimer);
+    duracionTimer = null;
+}
+
+function reanudarAvance() {
+    if (duracionTimer || duracionRestante <= 0 || !musicaSeleccionada) return;
+    var videoId = musicaSeleccionada.id;
+    duracionVence = Date.now() + duracionRestante;
+    duracionTimer = setTimeout(function() {
+        duracionTimer = null;
+        duracionRestante = 0;
+        if (!musicaPausada && musicaSeleccionada && musicaSeleccionada.id === videoId) siguienteCancion();
+    }, duracionRestante);
 }
 
 // ===================== BÚSQUEDA =====================
@@ -103,6 +128,11 @@ async function buscarMusica() {
 
     var estado     = document.getElementById('search-estado');
     var resultados = document.getElementById('search-resultados');
+
+    if (!YT_API_KEY || YT_API_KEY === 'COLOCA_TU_API_KEY_AQUI') {
+        estado.textContent = 'Configura la clave de YouTube en config.js.';
+        return;
+    }
 
     estado.textContent   = 'Buscando...';
     resultados.innerHTML = '';
@@ -156,14 +186,25 @@ function mostrarResultados(items) {
 
         var card = document.createElement('div');
         card.className = 'resultado-card';
-        card.innerHTML =
-            '<img src="' + thumb + '" alt="" class="resultado-thumb">' +
-            '<div class="resultado-info">' +
-                '<span class="resultado-tipo">' + (esPlaylist ? '📋 PLAYLIST' : '🎵 VIDEO') + '</span>' +
-                '<span class="resultado-titulo">' + titulo + '</span>' +
-                '<span class="resultado-canal">' + canal + '</span>' +
-            '</div>' +
-            '<span class="resultado-sel-mark">✓</span>';
+        var imagen = document.createElement('img');
+        imagen.src = thumb;
+        imagen.alt = '';
+        imagen.className = 'resultado-thumb';
+        var infoEl = document.createElement('div');
+        infoEl.className = 'resultado-info';
+        [['resultado-tipo', esPlaylist ? '📋 PLAYLIST' : '🎵 VIDEO'],
+         ['resultado-titulo', titulo], ['resultado-canal', canal]].forEach(function(par) {
+            var span = document.createElement('span');
+            span.className = par[0];
+            span.textContent = par[1];
+            infoEl.appendChild(span);
+        });
+        var marca = document.createElement('span');
+        marca.className = 'resultado-sel-mark';
+        marca.textContent = '✓';
+        card.appendChild(imagen);
+        card.appendChild(infoEl);
+        card.appendChild(marca);
 
         card.onclick = (function(info, el) {
             return function() { seleccionarMusica(info, el); };
@@ -251,12 +292,15 @@ function toggleMusica() {
     if (!musicaSeleccionada) return;
     if (musicaPausada) {
         ytCmd('playVideo');
+        musicaPausada = false;
+        reanudarAvance();
         document.getElementById('btn-music-toggle').textContent = '⏸';
     } else {
         ytCmd('pauseVideo');
+        pausarAvance();
+        musicaPausada = true;
         document.getElementById('btn-music-toggle').textContent = '▶';
     }
-    musicaPausada = !musicaPausada;
 }
 
 function anteriorCancion() {
@@ -269,7 +313,7 @@ function anteriorCancion() {
 }
 
 function siguienteCancion() {
-    if (colaMusica.length === 0) return;
+    if (!musicaSeleccionada || colaMusica.length === 0) return;
     colaIndex = (colaIndex + 1) % colaMusica.length;
     musicaSeleccionada = colaMusica[colaIndex];
     reproducir();
@@ -331,6 +375,8 @@ function mostrarConfiguracion() {
 // ===================== TIMER =====================
 var interval;
 var timeSecs;
+var countdownDeadline = 0;
+var pauseStart = 0;
 var roundActual   = 1;
 var roundTotal;
 var isPaused      = false;
@@ -407,6 +453,8 @@ function format(s) {
 
 function togglePausa() {
     isPaused = !isPaused;
+    if (isPaused) pauseStart = performance.now();
+    else countdownDeadline += performance.now() - pauseStart;
     var btn = document.getElementById('btn-pausa');
     if (isPaused) {
         btn.textContent = 'REANUDAR';
@@ -421,15 +469,42 @@ function togglePausa() {
 function reiniciarRound() {
     if (document.getElementById('btn-reiniciar').disabled) return;
     clearInterval(interval);
-    iniciarFase(esFaseTrabajo ? workTimeFijo : restTimeFijo, esFaseTrabajo);
     if (isPaused) togglePausa();
+    iniciarFase(esFaseTrabajo ? workTimeFijo : restTimeFijo, esFaseTrabajo);
+}
+
+function iniciarCuenta(segundos, actualizar, terminar) {
+    clearInterval(interval);
+    countdownDeadline = performance.now() + segundos * 1000;
+    var ultimoSegundo = null;
+    function tick() {
+        if (isPaused) return;
+        var restante = Math.max(0, Math.ceil((countdownDeadline - performance.now()) / 1000));
+        if (restante !== ultimoSegundo) {
+            ultimoSegundo = restante;
+            actualizar(restante);
+        }
+        if (restante === 0) {
+            clearInterval(interval);
+            interval = null;
+            terminar();
+        }
+    }
+    tick();
+    interval = setInterval(tick, 100);
 }
 
 function prepararEntrenamiento() {
-    var workVal   = parseFloat(document.getElementById('inWork').value);
-    var restVal   = parseFloat(document.getElementById('inRest').value);
-    var roundsVal = parseInt(document.getElementById('inRounds').value);
-    if (workVal <= 0 || isNaN(workVal)) return alert('¡OSS! Datos inválidos.');
+    var workVal   = Number(document.getElementById('inWork').value);
+    var restVal   = Number(document.getElementById('inRest').value);
+    var roundsVal = Number(document.getElementById('inRounds').value);
+    if (!Number.isFinite(workVal) || workVal <= 0 || workVal > 60 ||
+        document.getElementById('inRest').value.trim() === '' ||
+        !Number.isFinite(restVal) || restVal < 0 || restVal > 60 ||
+        !Number.isSafeInteger(roundsVal) || roundsVal < 1 || roundsVal > 100 ||
+        Math.round(workVal * 60) < 1 || (restVal > 0 && Math.round(restVal * 60) < 1)) {
+        return alert('¡OSS! Usa tiempos de 1 segundo a 60 minutos, descanso de 0 a 60 minutos y de 1 a 100 peleas.');
+    }
 
     workTimeFijo = Math.round(workVal * 60);
     restTimeFijo = Math.round(restVal * 60);
@@ -454,22 +529,15 @@ function prepararEntrenamiento() {
         reproducir();
     }
 
-    var prepTime = 40;
     document.getElementById('label-status').textContent = 'PREPÁRATE';
     document.getElementById('label-round').textContent  = 'COMBATE: 1 / ' + roundTotal;
-
-    var prepInterval = setInterval(function() {
-        if (!isPaused) {
-            document.getElementById('display-time').textContent = format(prepTime);
-            if (prepTime <= 3 && prepTime > 0) playSound('pitido');
-            if (prepTime <= 0) {
-                clearInterval(prepInterval);
-                document.getElementById('btn-reiniciar').disabled = false;
-                iniciarFase(workTimeFijo, true);
-            }
-            prepTime--;
-        }
-    }, 1000);
+    iniciarCuenta(40, function(restante) {
+        document.getElementById('display-time').textContent = format(restante);
+        if (restante <= 3 && restante > 0) playSound('pitido');
+    }, function() {
+        document.getElementById('btn-reiniciar').disabled = false;
+        iniciarFase(workTimeFijo, true);
+    });
 }
 
 function iniciarFase(segundos, esTrabajo) {
@@ -477,34 +545,21 @@ function iniciarFase(segundos, esTrabajo) {
     esFaseTrabajo = esTrabajo;
     document.getElementById('label-round').textContent = 'ROUND: ' + roundActual + ' / ' + roundTotal;
     playSound('alarma');
-    if (interval) clearInterval(interval);
-
-    interval = setInterval(function() {
-        if (!isPaused) {
-            document.getElementById('display-time').textContent = format(timeSecs);
-
-            if (esTrabajo) {
-                document.getElementById('label-status').textContent = '¡COMBATE!';
-                document.body.style.background = timeSecs <= 10 ? 'var(--danger-bg)' : 'var(--work-bg)';
-                if (timeSecs === 10) playSound('aplausos');
-                if (timeSecs <= 3 && timeSecs > 0) playSound('pitido');
-            } else {
-                document.getElementById('label-status').textContent = 'DESCANSO';
-                document.body.style.background = 'var(--rest-bg)';
-                if (timeSecs <= 3 && timeSecs > 0) playSound('pitido');
-            }
-
-            if (timeSecs <= 0) {
-                clearInterval(interval);
-                if (esTrabajo) {
-                    restTimeFijo > 0 ? iniciarFase(restTimeFijo, false) : pasarSiguienteRound();
-                } else {
-                    pasarSiguienteRound();
-                }
-            }
-            timeSecs--;
+    document.getElementById('label-status').textContent = esTrabajo ? '¡COMBATE!' : 'DESCANSO';
+    iniciarCuenta(segundos, function(restante) {
+        timeSecs = restante;
+        document.getElementById('display-time').textContent = format(restante);
+        if (esTrabajo) {
+            document.body.style.background = restante <= 10 ? 'var(--danger-bg)' : 'var(--work-bg)';
+            if (restante === 10) playSound('aplausos');
+        } else {
+            document.body.style.background = 'var(--rest-bg)';
         }
-    }, 1000);
+        if (restante <= 3 && restante > 0) playSound('pitido');
+    }, function() {
+        if (esTrabajo && roundActual < roundTotal && restTimeFijo > 0) iniciarFase(restTimeFijo, false);
+        else pasarSiguienteRound();
+    });
 }
 
 function pasarSiguienteRound() {
@@ -517,6 +572,14 @@ function pasarSiguienteRound() {
 }
 
 function finalizar() {
+    clearInterval(interval);
+    clearTimeout(duracionTimer);
+    clearInterval(watchdogInterval);
+    watchdogInterval = null;
+    duracionTimer = null;
+    duracionRestante = 0;
+    musicaPausada = true;
+    musicaSeleccionada = null;
     playSound('alarma');
     if (ytIframe) ytCmd('stopVideo');
     document.body.style.background = 'var(--default-bg)';
